@@ -53,6 +53,7 @@ def start_adb_server():
 
 def try_pairing(addr: str, pairing_code: str, timeout=3.0) -> bool:
     command = f"{ADB_BIN_PATH} -P {ADB_SERVER_PORT} pair {addr} {pairing_code}"
+    process = None
     try:
         process = subprocess.Popen(
             command,
@@ -64,9 +65,11 @@ def try_pairing(addr: str, pairing_code: str, timeout=3.0) -> bool:
         stdout, stderr = process.communicate()
         if stderr: raise Exception(stderr)
         LOGGER.write(LogType.Adb, "Adb pairing output: " + stdout)
+        if process.returncode != 0 or stdout.strip().lower().startswith("failed"):
+            return False
         return True
     except Exception as e:
-        process.terminate()
+        if process is not None: process.terminate()
         LOGGER.write(LogType.Error, "ADB failed to pair: " + str(e))
         return False
 
