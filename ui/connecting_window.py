@@ -9,6 +9,7 @@ from utils.adb_controller import get_adb_client, try_connect_device, try_pairing
 from utils.config_manager import get_config, get_config_manager
 from utils.logger import LOGGER, LogType, unreachable
 from utils.network import get_ip_from_ip_port, is_valid_ip, is_valid_ip_port, scan_port
+from utils.qr_pairing import QRPairingFailure, QRPairingSession, QRPairingSuccess
 from utils.i18n import get_i18n
 
 i18n = get_i18n()
@@ -91,6 +92,57 @@ def mount_pairing_view(tabview: ctk.CTkTabview, connecting_addr_entry: ctk.CTkEn
     button_frame.grid(row=6, column=0, padx=20, pady=10, sticky="we")
     skip_button.pack(side=ctk.LEFT)
     pair_button.pack(side=ctk.RIGHT)
+
+def mount_qr_pairing_view(tabview: ctk.CTkTabview, connecting_addr_entry: ctk.CTkEntry) -> QRPairingSession:
+    global connecting_window
+    session = QRPairingSession()
+
+    normal_font = i18n([ctk.CTkFont(family="Arial", size=16), ctk.CTkFont(family="Microsoft YaHei", size=16)])
+    larger_font = i18n([ctk.CTkFont(family="Arial", size=18), ctk.CTkFont(family="Microsoft YaHei", size=18)])
+
+    frame = tabview.tab(i18n(["QR Code", "二维码"]))
+    qr_image = ctk.CTkImage(
+        light_image=session.make_qr_image(),
+        size=(200, 200))
+    qr_label = ctk.CTkLabel(master=frame, image=qr_image, text="")
+    prompt_label = ctk.CTkLabel(
+        master=frame, font=larger_font, justify="left",
+        text=i18n([
+            "On your Android device:\n\nWireless debugging →\nPair device with\nQR code",
+            "在安卓设备上：\n\n无线调试 →\n使用二维码\n配对设备",
+        ]))
+    status_label = ctk.CTkLabel(
+        master=frame, font=normal_font,
+        text=i18n(["Waiting for device to scan...", "等待设备扫描..."]))
+
+    qr_label.grid(row=0, column=0, padx=(20, 10), pady=(10, 4), sticky="w")
+    prompt_label.grid(row=0, column=1, padx=10, pady=(10, 4), sticky="w")
+    status_label.grid(row=1, column=0, columnspan=2, padx=20, pady=(4, 4), sticky="w")
+
+    def poll_pairing_result():
+        global connecting_window
+        nonlocal session, status_label
+        if session.result_queue.empty():
+            connecting_window.after(func=poll_pairing_result, ms=200)
+            return
+
+        result = session.result_queue.get()
+        if type(result) == QRPairingSuccess:
+            session.stop()
+            status_label.configure(text=i18n(["Paired successfully!", "配对成功！"]))
+            connecting_addr_entry.delete(0, ctk.END)
+            connecting_addr_entry.insert(0, result.device_ip)
+            tabview.set(i18n(["Connecting", "连接"]))
+            connecting_window.deiconify()
+            connecting_window.focus()
+        elif type(result) == QRPairingFailure:
+            status_label.configure(text=i18n(["Pairing failed, please scan again.", "配对失败，请重新扫描。"]))
+            connecting_window.after(func=poll_pairing_result, ms=200)
+        else: unreachable("QR pairing result: " + str(result))
+
+    session.start()
+    connecting_window.after(func=poll_pairing_result, ms=200)
+    return session
 
 def mount_connecting_view(tabview: ctk.CTkTabview) -> ctk.CTkEntry:
     @dataclass
@@ -241,6 +293,7 @@ def open_connecting_window() -> bool:
     is_wired_connection = False
 
     def delete_window_callback():
+        qr_pairing_session.stop()
         connecting_window.destroy()
         get_adb_client().server_kill()
         LOGGER.write(LogType.Adb, "ADB server killed.")
@@ -254,15 +307,18 @@ def open_connecting_window() -> bool:
 
     tabview = ctk.CTkTabview(master=connecting_window)
     tabview.add(i18n(["Pairing", "配对"]))
+    tabview.add(i18n(["QR Code", "二维码"]))
     tabview.add(i18n(["Connecting", "连接"]))
     tabview.pack()
 
     connecting_addr_entry = mount_connecting_view(tabview)
     mount_pairing_view(tabview, connecting_addr_entry)
+    qr_pairing_session = mount_qr_pairing_view(tabview, connecting_addr_entry)
 
     if get_config_manager().is_first_use:
         tabview.set(i18n(["Connecting", "连接"]))
 
     connecting_window.protocol("WM_DELETE_WINDOW", delete_window_callback)
     connecting_window.mainloop()
+    qr_pairing_session.stop()
     return is_wired_connection
